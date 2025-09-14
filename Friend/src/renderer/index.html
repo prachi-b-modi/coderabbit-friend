@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Friend</title>
+    <link rel="stylesheet" href="styles/main.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Status Bar -->
+        <div class="status-bar">
+            <div class="active-app" id="active-app-label">&nbsp;</div>
+        </div>
+
+        <!-- Chat Container -->
+        <div class="chat-container">
+            <div class="messages-container" id="messages" style="display: none;"></div>
+            
+            <!-- Context Container -->
+            <div class="context-container" id="context-container" style="display: none;"></div>
+
+            <!-- Memory Container -->
+            <div class="memory-container" id="memory-container" style="display: none;"></div>
+            
+            <div class="input-container">
+                <div class="input-wrapper">
+                    <textarea 
+                        id="message-input" 
+                        placeholder="Type a message..."
+                        autocomplete="off"
+                        rows="1"
+                    ></textarea>
+                    <button class="memory-btn" id="memory-btn" title="Toggle Memory (Opt+M to add)">🧠</button>
+                    <button class="send-btn" id="send-btn">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                            <path d="M2 21L23 12L2 3V10L17 12L2 14V21Z" fill="currentColor"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="components/ContextManager.js"></script>
+    <script src="components/MemoryManager.js"></script>
+    <script src="components/Chat.js"></script>
+    <script src="components/Message.js"></script>
+    <script src="app.js"></script>
+</body>
+</html>
