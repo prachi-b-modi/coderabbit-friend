@@ -5,7 +5,6 @@ class Chat {
         this.messageInput = document.getElementById('message-input');
         this.sendBtn = document.getElementById('send-btn');
         this.memoryBtn = document.getElementById('memory-btn');
-        this.autoContextBtn = document.getElementById('autocontext-btn');
         this.inputWrapper = document.querySelector('.input-wrapper');
         
         // App autocomplete state
@@ -116,21 +115,7 @@ class Chat {
             });
         }
 
-        // Auto Context (OCR) toggle
-        if (this.autoContextBtn) {
-            this.autoContextBtn.addEventListener('click', async () => {
-                try {
-                    const state = await window.electronAPI?.ocr?.getState();
-                    if (!state?.enabled) {
-                        await window.electronAPI?.ocr?.setEnabled(true);
-                    } else {
-                        await window.electronAPI?.ocr?.setEnabled(false);
-                    }
-                    this.updateAutoContextBtn();
-                } catch (_) {}
-            });
-            this.updateAutoContextBtn();
-        }
+
     }
 
 
@@ -187,14 +172,6 @@ class Chat {
         return sections.join('\n\n');
     }
 
-    async updateAutoContextBtn() {
-        try {
-            const state = await window.electronAPI?.ocr?.getState();
-            if (!this.autoContextBtn) return;
-            if (state?.enabled) this.autoContextBtn.classList.add('active');
-            else this.autoContextBtn.classList.remove('active');
-        } catch (_) {}
-    }
 
     async getInkeepResponse(userMessage) {
         try {
@@ -482,8 +459,22 @@ class Chat {
     buildMessageHistory() {
         const apiMessages = [];
         
+        // Check if user wants insert mode (detect keywords and phrases)
+        const userText = this.messages.length > 0 ? this.messages[this.messages.length - 1]?.text || '' : '';
+        const isInsertMode = /\b(insert|write|draft|compose|create|generate|make|reply|respond|send|email|message|text|content|copy|paste)\b/i.test(userText) ||
+                           /\b(for me|to send|to use|to copy|to paste|ready to|can use)\b/i.test(userText) ||
+                           /\?(email|message|text|reply|response)/i.test(userText);
+        
         // Add system message first
-        const systemMessage = (
+        const systemMessage = isInsertMode ? (
+            'You are Friend, a precise writing assistant in INSERT MODE. ' +
+            'Generate ONLY the exact text that should be inserted/written, with NO explanations, introductions, or meta-commentary. ' +
+            'Use any context provided ("Active app:", "Memory items:", "Context information:") to inform your writing. ' +
+            'Output should be ready to copy-paste directly into any text field. ' +
+            'Be concise, professional, and contextually appropriate. ' +
+            'Do not include phrases like "Here is...", "I wrote...", or "This is...". ' +
+            'Just provide the raw insertable content.'
+        ) : (
             'You are Friend, a concise macOS assistant. ' +
             'Use any sections the user includes ("Active app:", "Memory items:", "Context information:") to ground your answer. ' +
             'This is the OCR of given app - ordering of text might be off - so answer based on your best guess for the question. ' +
@@ -713,6 +704,7 @@ class Chat {
             window.electronAPI.resizeWindow(800, 160);
         }
     }
+
 
     // === App Autocomplete Methods ===
 

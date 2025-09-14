@@ -144,6 +144,15 @@ class ChatApp {
     globalShortcut.register('Option+M', () => {
       this.captureSelectedText({ toMemory: true });
     });
+
+    // Option+K: Capture first, then show + focus (to avoid stealing focus before capture)
+    globalShortcut.register('Option+K', async () => {
+      try {
+        this.captureSelectedText();
+      } finally {
+        setTimeout(() => this.ensureWindowVisibleAndFocus(), 300);
+      }
+    });
   }
 
   async captureSelectedText(options = {}) {
@@ -245,11 +254,18 @@ class ChatApp {
         }
       });
       
-      // Set a timeout for the operation
-      setTimeout(() => {
-        python.kill();
-        console.log('⏰ Text capture timeout');
-      }, 5000);
+      // Reduced timeout for faster feedback
+      const timeout = setTimeout(() => {
+        if (!python.killed) {
+          python.kill('SIGTERM');
+          console.log('⏰ Text capture timeout');
+        }
+      }, 3000);
+      
+      // Clear timeout when process completes
+      python.on('close', () => {
+        clearTimeout(timeout);
+      });
       
     } catch (error) {
       console.error('❌ Error in captureSelectedText:', error);
@@ -380,9 +396,35 @@ class ChatApp {
 
     this.mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
     
-    if (isDev) {
-      this.mainWindow.webContents.openDevTools();
-    }
+    // Debug console disabled by default
+    // if (isDev) {
+    //   this.mainWindow.webContents.openDevTools();
+    // }
+  }
+
+  async ensureWindowVisibleAndFocus() {
+    try {
+      // Create window if missing
+      if (!this.mainWindow || this.mainWindow.isDestroyed()) {
+        this.createWindow();
+      }
+      // Position near cursor and show
+      const { screen } = require('electron');
+      const cursorPoint = screen.getCursorScreenPoint();
+      this.mainWindow.setPosition(cursorPoint.x + 10, cursorPoint.y + 10);
+      this.mainWindow.show();
+      this.mainWindow.focus();
+
+      // Focus the input element inside the renderer
+      setTimeout(() => {
+        try {
+          this.mainWindow.webContents.executeJavaScript(
+            'document.getElementById("message-input")?.focus();',
+            true
+          );
+        } catch (_) {}
+      }, 50);
+    } catch (_) {}
   }
 
   // Periodically send the current active app to renderer
