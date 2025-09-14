@@ -29,5 +29,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
         clear: () => ipcRenderer.invoke('memory-clear'),
         onUpdated: (callback) => ipcRenderer.on('memory-updated', (e, items) => callback(items)),
         removeUpdatedListeners: () => ipcRenderer.removeAllListeners('memory-updated')
-    }
+    },
+
+    // OCR / Auto Context API
+    ocr: {
+        getState: () => ipcRenderer.invoke('ocr-get-state'),
+        setEnabled: (enabled) => ipcRenderer.invoke('ocr-set-enabled', enabled),
+        selectImage: () => ipcRenderer.invoke('ocr-select-image'),
+        extract: () => ipcRenderer.invoke('ocr-extract'),
+        extractApp: (appName) => ipcRenderer.invoke('ocr-extract-app', appName)
+    },
+
+    // App discovery API
+    apps: {
+        getRunning: () => ipcRenderer.invoke('get-running-apps')
+    },
+
+    // AppleScript execution for text insertion
+    runAppleScript: (script) => ipcRenderer.invoke('run-applescript', script)
 });

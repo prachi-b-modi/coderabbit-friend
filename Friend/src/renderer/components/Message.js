@@ -15,7 +15,61 @@ class Message {
         messageElement.appendChild(bubble);
         messageElement.appendChild(time);
 
+        // Add action buttons for bot messages
+        if (messageData.type === 'bot' && !messageData.isStreaming && messageData.text && messageData.text.trim()) {
+            const actionsDiv = document.createElement('div');
+            actionsDiv.className = 'message-actions';
+            
+            const copyBtn = document.createElement('button');
+            copyBtn.className = 'action-btn copy-btn';
+            copyBtn.textContent = 'Copy';
+            copyBtn.onclick = () => this.copyMessage(messageData.text);
+            
+            const insertBtn = document.createElement('button');
+            insertBtn.className = 'action-btn insert-btn';
+            insertBtn.textContent = 'Insert';
+            insertBtn.onclick = () => this.insertMessage(messageData.text);
+            
+            actionsDiv.appendChild(copyBtn);
+            actionsDiv.appendChild(insertBtn);
+            messageElement.appendChild(actionsDiv);
+        }
+
         return messageElement;
+    }
+
+    static async copyMessage(text) {
+        try {
+            await navigator.clipboard.writeText(text);
+            console.log('📋 Message copied to clipboard');
+            // TODO: Add visual feedback (toast notification)
+        } catch (e) {
+            console.error('Failed to copy message:', e);
+        }
+    }
+
+    static async insertMessage(text) {
+        try {
+            // Access the global chat instance to use its insert functionality
+            if (window.chat && window.chat.insertText) {
+                const success = await window.chat.insertText(text);
+                if (success) {
+                    console.log('📝 Message inserted successfully');
+                    // TODO: Add visual feedback
+                } else {
+                    console.log('❌ Failed to insert message');
+                    // Fallback to clipboard
+                    await this.copyMessage(text);
+                }
+            } else {
+                // Fallback to clipboard
+                await this.copyMessage(text);
+            }
+        } catch (e) {
+            console.error('Failed to insert message:', e);
+            // Fallback to clipboard
+            await this.copyMessage(text);
+        }
     }
 
     static formatTime(timestamp) {

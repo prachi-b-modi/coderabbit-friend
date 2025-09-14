@@ -1,6 +1,17 @@
-const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, systemPreferences } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, clipboard, systemPreferences, dialog } = require('electron');
 const path = require('path');
 const isDev = process.argv.includes('--dev');
+const OCR = require('./ocr');
+const fs = require('fs');
+
+// Import GPT-4 Vision OCR (CommonJS)
+let visionOCR = null;
+try {
+  visionOCR = require('./visionOCR.js');
+  console.log('✅ GPT-4 Vision OCR module loaded');
+} catch (error) {
+  console.log('⚠️ GPT-4 Vision OCR module failed to load:', error.message);
+}
 
 class ChatApp {
   constructor() {
@@ -9,6 +20,9 @@ class ChatApp {
     this._activeAppInterval = null;
     this._memoryFile = null;
     this._memory = [];
+    this._ocr = { enabled: false, imagePath: null };
+    this._promptedScreenRecording = false;
+    // Removed _lastExternalApp - using manual @app tagging instead
     this.init();
   }
 
@@ -18,6 +32,7 @@ class ChatApp {
       this.registerGlobalShortcuts();
       this.setupIPC();
       this.setupMemoryStorage();
+      this.setupOCR();
       
       // Check accessibility permissions on startup
       this.checkAccessibilityPermissions();
@@ -379,6 +394,8 @@ class ChatApp {
       try {
         this.mainWindow.webContents.send('active-app', name || '');
       } catch (_) {}
+
+      // Note: Removed automatic window rect tracking - now using manual @app tagging
     };
     sendActive();
     this._activeAppInterval = setInterval(sendActive, 2000);
@@ -432,6 +449,359 @@ class ChatApp {
     });
   }
 
+  // OCR wiring (uses external CLI via src/ocr.js wrapper)
+  setupOCR() {
+    // IPC state
+    ipcMain.handle('ocr-get-state', async () => this._ocr);
+    ipcMain.handle('ocr-set-enabled', async (_e, enabled) => {
+      this._ocr.enabled = !!enabled;
+      return this._ocr;
+    });
+    ipcMain.handle('ocr-extract', async () => {
+      try {
+        const tmpPath = await this.captureFrontAppImage();
+        if (!tmpPath) {
+          return { text: '', lines: [], items: [], error: 'Capture failed or permission denied' };
+        }
+        const out = await OCR.runOcrCli(tmpPath);
+        const cleaned = OCR.postProcess(out.results, {
+          minConfidence: 0.35,
+          stripLeadingBullets: true,
+          minAlphaNumRatio: 0.2,
+          dedupeByIoU: true,
+          iouDedupeThreshold: 0.75
+        });
+        // Keep screenshot file in screenshots folder (no cleanup)
+        return cleaned;
+      } catch (e) {
+        return { text: '', lines: [], items: [], error: String(e?.message || e) };
+      }
+    });
+
+    // App-specific OCR extraction (with GPT-4 Vision OCR priority)
+    ipcMain.handle('ocr-extract-app', async (_e, appName) => {
+      try {
+        console.log(`🎯 IPC: ocr-extract-app called with appName: "${appName}"`);
+        const tmpPath = await this.captureAppImage(appName);
+        if (!tmpPath) {
+          console.log(`❌ IPC: Failed to capture ${appName} window`);
+          return { text: '', lines: [], items: [], error: `Failed to capture ${appName} window` };
+        }
+        console.log(`✅ IPC: Successfully captured ${appName}, running OCR...`);
+        
+        // Try GPT-4 Vision OCR first if available
+        if (visionOCR && visionOCR.isAvailable()) {
+          console.log(`🔍 Using GPT-4 Vision OCR for ${appName}`);
+          const visionResult = await visionOCR.performAppOCR(tmpPath, appName);
+          if (visionResult.success && visionResult.text) {
+            console.log(`✅ GPT-4 Vision OCR completed for ${appName}, found ${visionResult.text.length} characters`);
+            // Convert to traditional OCR format for compatibility
+            return {
+              text: visionResult.text,
+              summary: visionResult.summary,
+              context: visionResult.context,
+              source: visionResult.source,
+              lines: visionResult.text.split('\n').map(line => ({ text: line })),
+              items: []
+            };
+          } else {
+            console.log(`⚠️ GPT-4 Vision OCR failed for ${appName}, falling back to traditional OCR:`, visionResult.error);
+          }
+        }
+        
+        // Fallback to traditional OCR
+        console.log(`🔍 Using traditional OCR for ${appName}`);
+        const out = await OCR.runOcrCli(tmpPath);
+        const cleaned = OCR.postProcess(out.results, {
+          minConfidence: 0.35,
+          stripLeadingBullets: true,
+          minAlphaNumRatio: 0.2,
+          dedupeByIoU: true,
+          iouDedupeThreshold: 0.75
+        });
+        // Keep screenshot file in screenshots folder (no cleanup)
+        console.log(`✅ Traditional OCR completed for ${appName}, found ${cleaned.text ? cleaned.text.length : 0} characters`);
+        return cleaned;
+      } catch (e) {
+        console.error(`❌ IPC: Error in ocr-extract-app for ${appName}:`, e);
+        return { text: '', lines: [], items: [], error: String(e?.message || e) };
+      }
+    });
+
+    // Get running apps for autocomplete
+    ipcMain.handle('get-running-apps', async () => {
+      try {
+        return await this.getRunningApps();
+      } catch (e) {
+        return [];
+      }
+    });
+
+    // AppleScript execution for text insertion
+    ipcMain.handle('run-applescript', async (_e, script) => {
+      try {
+        const { spawn } = require('child_process');
+        const proc = spawn('osascript', ['-e', script], { stdio: ['pipe', 'pipe', 'pipe'] });
+        let out = '';
+        let err = '';
+        proc.stdout.on('data', d => (out += d.toString()));
+        proc.stderr.on('data', d => (err += d.toString()));
+        
+        const exitCode = await new Promise((resolve) => proc.on('close', resolve));
+        
+        if (exitCode !== 0) {
+          console.error('AppleScript error:', err);
+          return { success: false, error: err };
+        }
+        
+        return { success: true, output: out.trim() };
+      } catch (e) {
+        console.error('Error running AppleScript:', e);
+        return { success: false, error: String(e.message || e) };
+      }
+    });
+
+    // GPT-4 Vision OCR handlers
+    ipcMain.handle('vision-ocr-available', async () => {
+      return visionOCR ? visionOCR.isAvailable() : false;
+    });
+
+    ipcMain.handle('vision-ocr-capabilities', async () => {
+      return visionOCR ? visionOCR.getCapabilities() : { available: false };
+    });
+
+    ipcMain.handle('vision-ocr-extract', async (_e, imagePath, options = {}) => {
+      if (!visionOCR) {
+        return { success: false, error: 'GPT-4 Vision OCR not available' };
+      }
+      return await visionOCR.performOCR(imagePath, options);
+    });
+
+    ipcMain.handle('vision-ocr-extract-app', async (_e, appName, options = {}) => {
+      if (!visionOCR) {
+        return { success: false, error: 'GPT-4 Vision OCR not available' };
+      }
+      try {
+        const imagePath = await this.captureAppImage(appName);
+        if (!imagePath) {
+          return { success: false, error: `Failed to capture ${appName} window` };
+        }
+        return await visionOCR.performAppOCR(imagePath, appName);
+      } catch (e) {
+        return { success: false, error: String(e.message || e) };
+      }
+    });
+
+    ipcMain.handle('vision-ocr-extract-current', async (_e, options = {}) => {
+      if (!visionOCR) {
+        return { success: false, error: 'GPT-4 Vision OCR not available' };
+      }
+      try {
+        const imagePath = await this.captureFrontAppImage();
+        if (!imagePath) {
+          return { success: false, error: 'Failed to capture current window' };
+        }
+        return await visionOCR.performOCR(imagePath, options);
+      } catch (e) {
+        return { success: false, error: String(e.message || e) };
+      }
+    });
+  }
+
+  async captureFrontAppImage() {
+    try {
+      const rect = await this.getFrontWindowRectPreferExternal();
+      
+      // Create screenshots directory in the project folder
+      const screenshotsDir = path.join(__dirname, '..', 'screenshots');
+      if (!fs.existsSync(screenshotsDir)) {
+        fs.mkdirSync(screenshotsDir, { recursive: true });
+      }
+      
+      // Create filename with timestamp for general OCR captures
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const fileName = `auto_context_${timestamp}.png`;
+      const imagePath = path.join(screenshotsDir, fileName);
+      
+      const { spawn } = require('child_process');
+      let args;
+      if (rect && rect.w > 0 && rect.h > 0) {
+        const x = Math.max(0, Math.round(rect.x));
+        const y = Math.max(0, Math.round(rect.y));
+        const w = Math.max(1, Math.round(rect.w));
+        const h = Math.max(1, Math.round(rect.h));
+        args = ['-x', '-R', `${x},${y},${w},${h}`, imagePath];
+      } else {
+        // fallback: full screen
+        args = ['-x', imagePath];
+      }
+      const proc = spawn('screencapture', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      let err = '';
+      proc.stderr.on('data', d => (err += d.toString()));
+      const ok = await new Promise((resolve) => proc.on('close', (code) => resolve(code === 0)));
+      if (!ok) {
+        // Likely Screen Recording permission missing — prompt user and open settings
+        this.promptScreenRecordingPermissions();
+        return null;
+      }
+      return imagePath;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  promptScreenRecordingPermissions() {
+    try {
+      if (!this._promptedScreenRecording) {
+        this._promptedScreenRecording = true;
+        this.openScreenRecordingSettings();
+      }
+      // Show an explicit message box (separate from context UI) so failure isn't silent
+      if (this.mainWindow) {
+        dialog.showMessageBox(this.mainWindow, {
+          type: 'info',
+          buttons: ['Open Settings', 'OK'],
+          defaultId: 0,
+          cancelId: 1,
+          title: 'Screen Recording Permission Required',
+          message: 'Friend needs Screen Recording permission to capture the current app window for Auto Context (OCR).',
+          detail: 'Go to System Settings → Privacy & Security → Screen Recording and enable Electron/Friend, then try again.'
+        }).then((res) => {
+          if (res.response === 0) this.openScreenRecordingSettings();
+        }).catch(() => {});
+      }
+    } catch (_) {}
+  }
+
+  openScreenRecordingSettings() {
+    try {
+      const { exec } = require('child_process');
+      exec('open "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"');
+    } catch (_) {}
+  }
+
+  async getFrontWindowRect() {
+    try {
+      const script = `
+      tell application "System Events"
+        set frontApp to first application process whose frontmost is true
+        tell frontApp
+          try
+            set p to position of window 1
+            set s to size of window 1
+            set x to item 1 of p
+            set y to item 2 of p
+            set w to item 1 of s
+            set h to item 2 of s
+            return x & "," & y & "," & w & "," & h
+          on error
+            return ""
+          end try
+        end tell
+      end tell`;
+      const { spawn } = require('child_process');
+      const proc = spawn('osascript', ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      proc.stdout.on('data', d => (out += d.toString()));
+      const done = await new Promise((resolve) => proc.on('close', () => resolve(true)));
+      if (!done || !out.trim()) return null;
+      const parts = out.trim().split(',').map(s => parseFloat(s.trim()));
+      if (parts.length !== 4 || parts.some(v => !isFinite(v))) return null;
+      return { x: parts[0], y: parts[1], w: parts[2], h: parts[3] };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async getWindowRectForApp(appName) {
+    if (!appName) return null;
+    try {
+      console.log(`🔍 Getting window rect for app: "${appName}"`);
+      const escaped = appName.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      const script = `
+      tell application "System Events"
+        if exists application process "${escaped}" then
+          tell application process "${escaped}"
+            try
+              if exists window 1 then
+                set p to position of window 1
+                set s to size of window 1
+                set x to item 1 of p
+                set y to item 2 of p
+                set w to item 1 of s
+                set h to item 2 of s
+                -- Convert to strings and ensure clean output without formatting
+                return (x as string) & "," & (y as string) & "," & (w as string) & "," & (h as string)
+              else
+                return ""
+              end if
+            on error
+              return ""
+            end try
+          end tell
+        else
+          return ""
+        end if
+      end tell`;
+      const { spawn } = require('child_process');
+      const proc = spawn('osascript', ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      proc.stdout.on('data', d => (out += d.toString()));
+      proc.stderr.on('data', d => (err += d.toString()));
+      const done = await new Promise((resolve) => proc.on('close', (code) => {
+        console.log(`🔍 AppleScript for ${appName} exited with code: ${code}`);
+        if (err) console.log(`🔍 AppleScript stderr: ${err}`);
+        resolve(true);
+      }));
+      
+      console.log(`🔍 AppleScript output for ${appName}: "${out.trim()}"`);
+      
+      if (!done || !out.trim()) {
+        console.log(`❌ No output from AppleScript for ${appName}`);
+        return null;
+      }
+      
+      // Clean up the output - remove extra commas and parse numbers
+      const cleanOutput = out.trim()
+        .replace(/,\s*,/g, ',') // Remove double commas
+        .replace(/,\s*$/, '')   // Remove trailing comma
+        .replace(/^\s*,/, '');  // Remove leading comma
+      
+      console.log(`🔍 Cleaned AppleScript output: "${cleanOutput}"`);
+      
+      const parts = cleanOutput.split(',')
+        .map(s => s.trim())
+        .filter(s => s.length > 0)
+        .map(s => parseFloat(s))
+        .filter(v => isFinite(v));
+      
+      console.log(`🔍 Parsed parts: [${parts.join(', ')}]`);
+      
+      if (parts.length !== 4) {
+        console.log(`❌ Expected 4 coordinates, got ${parts.length} for ${appName}: ${cleanOutput}`);
+        return null;
+      }
+      
+      console.log(`✅ Window rect for ${appName}: x=${parts[0]}, y=${parts[1]}, w=${parts[2]}, h=${parts[3]}`);
+      return { x: parts[0], y: parts[1], w: parts[2], h: parts[3] };
+    } catch (e) {
+      console.error(`❌ Error getting window rect for ${appName}:`, e);
+      return null;
+    }
+  }
+
+  isOurAppName(name) {
+    const n = String(name || '').toLowerCase();
+    return n === 'electron' || n === 'friend';
+  }
+
+  async getFrontWindowRectPreferExternal() {
+    // Simplified: just capture current front window
+    // App-specific capture is now handled via manual @app tagging
+    return await this.getFrontWindowRect();
+  }
+
   persistMemory() {
     if (!this._memoryFile) return;
     try {
@@ -459,6 +829,141 @@ class ChatApp {
     this._memory = [];
     this.persistMemory();
     try { this.mainWindow?.webContents.send('memory-updated', this._memory); } catch (_) {}
+  }
+
+  // Get list of running apps for autocomplete
+  async getRunningApps() {
+    try {
+      const script = `
+      tell application "System Events"
+        set appList to {}
+        set appProcesses to every application process whose visible is true
+        repeat with appProcess in appProcesses
+          set appName to name of appProcess
+          -- Skip Friend/Electron to avoid confusion
+          if appName is not "Friend" and appName is not "Electron" then
+            set end of appList to appName
+          end if
+        end repeat
+        return appList
+      end tell`;
+      
+      const { spawn } = require('child_process');
+      const proc = spawn('osascript', ['-e', script], { stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      proc.stdout.on('data', d => (out += d.toString()));
+      proc.stderr.on('data', d => (err += d.toString()));
+      await new Promise((resolve) => proc.on('close', (code) => {
+        if (code !== 0 && err) console.log(`📱 App discovery error: ${err}`);
+        resolve(true);
+      }));
+      
+      if (!out.trim()) {
+        return [];
+      }
+      
+      // Parse AppleScript list output (comma-separated)
+      const appNames = out.trim().split(', ').map(name => name.trim()).filter(Boolean);
+      
+      // Create app tags with friendly names
+      const appTags = appNames.map(name => ({
+        name: name,
+        tag: this.createAppTag(name),
+        displayName: `@${this.createAppTag(name)} (${name})`
+      }));
+      
+      return appTags;
+    } catch (e) {
+      console.error('❌ Error getting running apps:', e);
+      return [];
+    }
+  }
+
+  // Create a friendly tag name from app name
+  createAppTag(appName) {
+    const tagMap = {
+      'Messages': 'messages',
+      'Cursor': 'cursor',
+      'iTerm2': 'iterm',
+      'iTerm': 'iterm',
+      'Terminal': 'terminal',
+      'Safari': 'safari',
+      'Google Chrome': 'chrome',
+      'Firefox': 'firefox',
+      'Visual Studio Code': 'code',
+      'VS Code': 'code',
+      'Figma': 'figma',
+      'Slack': 'slack',
+      'Discord': 'discord',
+      'Finder': 'finder',
+      'Notes': 'notes',
+      'TextEdit': 'textedit',
+      'Mail': 'mail',
+      'Calendar': 'calendar',
+      'Spotify': 'spotify',
+      'Notion': 'notion',
+      'Zoom': 'zoom',
+      'Adobe Photoshop': 'photoshop',
+      'Adobe Illustrator': 'illustrator',
+      'Xcode': 'xcode',
+      'GitHub Desktop': 'github',
+      'Docker Desktop': 'docker',
+      'Postman': 'postman'
+    };
+    
+    return tagMap[appName] || appName.toLowerCase().replace(/\s+/g, '').replace(/[^a-z0-9]/g, '');
+  }
+
+  // Capture screenshot of a specific app
+  async captureAppImage(appName) {
+    try {
+      console.log(`🔍 Attempting to capture app: "${appName}"`);
+      const rect = await this.getWindowRectForApp(appName);
+      console.log(`🔍 Window rect for ${appName}:`, rect);
+      
+      if (!rect || rect.w <= 0 || rect.h <= 0) {
+        console.log(`❌ No valid window found for app: ${appName}`);
+        return null;
+      }
+      
+      // Create screenshots directory in the project folder
+      const screenshotsDir = path.join(__dirname, '..', 'screenshots');
+      if (!fs.existsSync(screenshotsDir)) {
+        fs.mkdirSync(screenshotsDir, { recursive: true });
+      }
+      
+      // Create filename with timestamp and app name
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const fileName = `${appName.replace(/[^a-zA-Z0-9]/g, '_')}_${timestamp}.png`;
+      const imagePath = path.join(screenshotsDir, fileName);
+      
+      const { spawn } = require('child_process');
+      
+      const x = Math.max(0, Math.round(rect.x));
+      const y = Math.max(0, Math.round(rect.y));
+      const w = Math.max(1, Math.round(rect.w));
+      const h = Math.max(1, Math.round(rect.h));
+      
+      console.log(`📸 Capturing screen region: ${x},${y},${w},${h} -> ${imagePath}`);
+      const args = ['-x', '-R', `${x},${y},${w},${h}`, imagePath];
+      const proc = spawn('screencapture', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+      let err = '';
+      proc.stderr.on('data', d => (err += d.toString()));
+      const ok = await new Promise((resolve) => proc.on('close', (code) => resolve(code === 0)));
+      
+      if (!ok) {
+        console.log(`❌ Screencapture failed with error: ${err}`);
+        this.promptScreenRecordingPermissions();
+        return null;
+      }
+      
+      console.log(`✅ Successfully captured ${appName} to ${imagePath}`);
+      return imagePath;
+    } catch (e) {
+      console.error(`❌ Error capturing ${appName}:`, e);
+      return null;
+    }
   }
 }
 

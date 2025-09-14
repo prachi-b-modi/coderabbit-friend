@@ -1,0 +1,22 @@
+# Screenshots folder
+screenshots/
+
+# Node modules
+node_modules/
+
+# Build outputs
+dist/
+
+# Temporary files
+*.tmp
+*.temp
+
+# macOS
+.DS_Store
+
+# Logs
+*.log
+
+# Environment files
+.env
+.env.local

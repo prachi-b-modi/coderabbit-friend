@@ -292,18 +292,39 @@ body {
     -webkit-app-region: no-drag;
 }
 
+.autocontext-btn {
+    width: 36px;
+    height: 36px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.1);
+    color: white;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.2s ease;
+    flex-shrink: 0;
+    -webkit-app-region: no-drag;
+}
+
+.autocontext-btn:hover {
+    transform: scale(1.05);
+    background: rgba(255, 255, 255, 0.15);
+}
+
+.autocontext-btn.active {
+    background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+}
+
 .memory-btn:hover {
     transform: scale(1.05);
     background: rgba(255, 255, 255, 0.15);
 }
 
-/* Context Container */
+/* Context Container - Minimal Design */
 .context-container {
-    margin-bottom: 12px;
-    padding: 12px;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 12px;
+    margin-bottom: 8px;
     -webkit-app-region: no-drag;
 }
 
@@ -392,16 +413,105 @@ body {
     background: rgba(255, 255, 255, 0.1);
 }
 
-.context-header {
+/* Context Indicator - Minimal Pill Design */
+.context-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    background: rgba(102, 126, 234, 0.1);
+    border: 1px solid rgba(102, 126, 234, 0.2);
+    border-radius: 12px;
+    font-size: 10px;
+    color: rgba(102, 126, 234, 0.9);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    margin-bottom: 6px;
+    -webkit-app-region: no-drag;
+}
+
+.context-indicator:hover {
+    background: rgba(102, 126, 234, 0.15);
+    border-color: rgba(102, 126, 234, 0.3);
+    transform: translateY(-1px);
+}
+
+.context-indicator-dot {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: rgba(102, 126, 234, 0.8);
+    animation: contextPulse 2s infinite ease-in-out;
+}
+
+@keyframes contextPulse {
+    0%, 100% { opacity: 0.6; }
+    50% { opacity: 1; }
+}
+
+.context-indicator-text {
+    font-weight: 500;
+    letter-spacing: 0.3px;
+}
+
+.context-indicator-count {
+    background: rgba(102, 126, 234, 0.2);
+    color: rgba(102, 126, 234, 1);
+    padding: 1px 4px;
+    border-radius: 6px;
+    font-size: 9px;
+    font-weight: 600;
+    min-width: 14px;
+    text-align: center;
+}
+
+/* Context Dropdown - Hidden by default, shown on hover/click */
+.context-dropdown {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    background: rgba(20, 20, 25, 0.95);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 8px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+    z-index: 100;
+    max-height: 200px;
+    overflow-y: auto;
+    display: none;
+    margin-top: 4px;
+}
+
+.context-dropdown.visible {
+    display: block;
+    animation: contextDropdownSlide 0.2s ease-out;
+}
+
+@keyframes contextDropdownSlide {
+    from {
+        opacity: 0;
+        transform: translateY(-8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.context-dropdown-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    background: rgba(255, 255, 255, 0.02);
 }
 
-.context-title {
-    font-size: 12px;
-    font-weight: 500;
+.context-dropdown-title {
+    font-size: 11px;
+    font-weight: 600;
     color: rgba(255, 255, 255, 0.7);
     text-transform: uppercase;
     letter-spacing: 0.5px;
@@ -411,10 +521,10 @@ body {
     background: none;
     border: none;
     color: rgba(255, 255, 255, 0.5);
-    font-size: 11px;
+    font-size: 10px;
     cursor: pointer;
-    padding: 4px 8px;
-    border-radius: 4px;
+    padding: 2px 6px;
+    border-radius: 3px;
     transition: all 0.2s ease;
     -webkit-app-region: no-drag;
 }
@@ -425,87 +535,84 @@ body {
 }
 
 .context-items {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+    padding: 4px;
 }
 
 .context-item {
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    border-radius: 8px;
-    padding: 8px 10px;
-    transition: all 0.2s ease;
-    animation: contextSlideIn 0.3s ease-out;
+    padding: 6px 8px;
+    margin: 2px 0;
+    border-radius: 4px;
+    transition: all 0.15s ease;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
 }
 
 .context-item:hover {
-    background: rgba(255, 255, 255, 0.08);
-    border-color: rgba(255, 255, 255, 0.15);
+    background: rgba(255, 255, 255, 0.05);
 }
 
-@keyframes contextSlideIn {
-    from {
-        opacity: 0;
-        transform: translateY(-10px);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
+.context-item-content {
+    flex: 1;
+    min-width: 0;
 }
 
 .context-item-header {
     display: flex;
-    justify-content: space-between;
     align-items: center;
-    margin-bottom: 4px;
+    gap: 6px;
+    margin-bottom: 2px;
 }
 
 .context-source {
-    font-size: 10px;
-    font-weight: 500;
-    color: rgba(102, 126, 234, 0.8);
-    background: rgba(102, 126, 234, 0.1);
-    padding: 2px 6px;
-    border-radius: 4px;
+    font-size: 8px;
+    font-weight: 600;
+    color: rgba(102, 126, 234, 0.9);
+    background: rgba(102, 126, 234, 0.15);
+    padding: 1px 4px;
+    border-radius: 3px;
     text-transform: uppercase;
     letter-spacing: 0.3px;
 }
 
 .context-time {
-    font-size: 10px;
+    font-size: 8px;
     color: rgba(255, 255, 255, 0.4);
+}
+
+.context-text {
+    font-size: 11px;
+    line-height: 1.3;
+    color: rgba(255, 255, 255, 0.8);
+    word-wrap: break-word;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
 }
 
 .context-remove {
     background: none;
     border: none;
-    color: rgba(255, 255, 255, 0.4);
-    font-size: 16px;
-    font-weight: bold;
+    color: rgba(255, 255, 255, 0.3);
+    font-size: 12px;
     cursor: pointer;
-    width: 20px;
-    height: 20px;
+    width: 16px;
+    height: 16px;
     border-radius: 50%;
     display: flex;
     align-items: center;
     justify-content: center;
     transition: all 0.2s ease;
+    flex-shrink: 0;
     -webkit-app-region: no-drag;
 }
 
 .context-remove:hover {
-    color: rgba(255, 255, 255, 0.8);
+    color: rgba(255, 255, 255, 0.7);
     background: rgba(255, 255, 255, 0.1);
-}
-
-.context-text {
-    font-size: 12px;
-    line-height: 1.4;
-    color: rgba(255, 255, 255, 0.8);
-    word-wrap: break-word;
-    white-space: pre-wrap;
 }
 
 /* Context indicator on input when active */
@@ -525,4 +632,112 @@ body {
     background: linear-gradient(135deg, rgba(102, 126, 234, 0.3), rgba(118, 75, 162, 0.3));
     z-index: -1;
     opacity: 0.5;
+}
+
+/* App Autocomplete Dropdown */
+.app-autocomplete-dropdown {
+    position: fixed;
+    background: rgba(20, 20, 25, 0.95);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 8px;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
+    z-index: 1000;
+    overflow-y: auto;
+    max-height: 200px;
+    min-width: 250px;
+}
+
+.app-autocomplete-item {
+    padding: 10px 12px;
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    transition: background-color 0.15s ease;
+}
+
+.app-autocomplete-item:last-child {
+    border-bottom: none;
+}
+
+.app-autocomplete-item:hover,
+.app-autocomplete-item.selected {
+    background: rgba(103, 126, 234, 0.2);
+}
+
+.app-autocomplete-item .app-tag {
+    color: #667eea;
+    font-weight: 600;
+    font-size: 13px;
+}
+
+.app-autocomplete-item .app-name {
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 12px;
+}
+
+/* Autocomplete scrollbar */
+.app-autocomplete-dropdown::-webkit-scrollbar {
+    width: 4px;
+}
+
+.app-autocomplete-dropdown::-webkit-scrollbar-track {
+    background: rgba(255, 255, 255, 0.05);
+    border-radius: 2px;
+}
+
+.app-autocomplete-dropdown::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.2);
+    border-radius: 2px;
+}
+
+.app-autocomplete-dropdown::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.3);
+}
+
+/* Message Action Buttons */
+.message-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+    opacity: 1; /* Always visible for now */
+    transition: opacity 0.2s ease;
+}
+
+.message.bot:hover .message-actions {
+    opacity: 1;
+}
+
+.action-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.05);
+    color: rgba(255, 255, 255, 0.7);
+    cursor: pointer;
+    transition: all 0.15s ease;
+    -webkit-app-region: no-drag;
+}
+
+.action-btn:hover {
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(255, 255, 255, 0.9);
+    border-color: rgba(255, 255, 255, 0.3);
+}
+
+.copy-btn:hover {
+    background: rgba(103, 126, 234, 0.15);
+    border-color: rgba(103, 126, 234, 0.4);
+    color: #667eea;
+}
+
+.insert-btn:hover {
+    background: rgba(34, 197, 94, 0.15);
+    border-color: rgba(34, 197, 94, 0.4);
+    color: #22c55e;
 }

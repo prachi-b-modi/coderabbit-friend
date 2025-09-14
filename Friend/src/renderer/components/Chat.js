@@ -5,7 +5,25 @@ class Chat {
         this.messageInput = document.getElementById('message-input');
         this.sendBtn = document.getElementById('send-btn');
         this.memoryBtn = document.getElementById('memory-btn');
+        this.autoContextBtn = document.getElementById('autocontext-btn');
         this.inputWrapper = document.querySelector('.input-wrapper');
+        
+        // App autocomplete state
+        this.autocompleteVisible = false;
+        this.availableApps = [];
+        this.filteredApps = [];
+        this.selectedAppIndex = 0;
+        this.autocompleteStartPos = 0;
+        
+        // Text insertion tracking
+        this.lastActiveTextElement = null;
+        this.lastActiveApp = null;
+        
+        // Separate tracking for external app context (for Insert feature)
+        this.insertTargetApp = null;
+        
+        // Conversation ID for maintaining chat history
+        this.conversationId = this.loadConversationId();
         
         // Inkeep API configuration
         this.inkeepConfig = {
@@ -29,10 +47,15 @@ class Chat {
         this.init();
     }
 
-    init() {
+    async init() {
         this.setupEventListeners();
         this.setupTextareaAutoResize();
+        this.setupAutocomplete();
+        this.setupTextFieldTracking();
         this.autoFocusInput();
+        
+        // Load available apps for autocomplete
+        await this.loadAvailableApps();
         // Don't render messages or show empty state initially
     }
 
@@ -49,13 +72,41 @@ class Chat {
         this.messageInput.addEventListener('keypress', (e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                this.sendMessage();
+                // Only send message if autocomplete is not visible
+                if (!this.autocompleteVisible) {
+                    this.sendMessage();
+                }
+                // Autocomplete Enter handling is done in keydown event
             }
         });
 
-        this.messageInput.addEventListener('input', () => {
+        this.messageInput.addEventListener('input', (e) => {
             this.updateSendButton();
             this.autoResizeTextarea();
+            this.handleAutocompleteInput(e);
+        });
+
+        // Handle special keys for autocomplete
+        this.messageInput.addEventListener('keydown', (e) => {
+            if (this.autocompleteVisible) {
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    this.selectNextApp();
+                } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    this.selectPrevApp();
+                } else if (e.key === 'Tab') {
+                    e.preventDefault();
+                    this.insertSelectedApp();
+                } else if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    this.insertSelectedApp();
+                    // Don't send message immediately, let user continue typing
+                } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    this.hideAutocomplete();
+                }
+            }
         });
 
         // Toggle memory panel
@@ -64,29 +115,26 @@ class Chat {
                 this.memoryManager.toggleVisibility();
             });
         }
+
+        // Auto Context (OCR) toggle
+        if (this.autoContextBtn) {
+            this.autoContextBtn.addEventListener('click', async () => {
+                try {
+                    const state = await window.electronAPI?.ocr?.getState();
+                    if (!state?.enabled) {
+                        await window.electronAPI?.ocr?.setEnabled(true);
+                    } else {
+                        await window.electronAPI?.ocr?.setEnabled(false);
+                    }
+                    this.updateAutoContextBtn();
+                } catch (_) {}
+            });
+            this.updateAutoContextBtn();
+        }
     }
 
-    sendMessage() {
-        const text = this.messageInput.value.trim();
-        if (!text) return;
 
-        const message = {
-            id: Date.now(),
-            text,
-            type: 'user',
-            timestamp: new Date()
-        };
-
-        this.addMessage(message);
-        this.messageInput.value = '';
-        this.updateSendButton();
-
-        // Get AI response from Inkeep API
-        const formatted = this.buildFormattedUserMessage(text);
-        this.getInkeepResponse(formatted);
-    }
-
-    buildFormattedUserMessage(rawUserText) {
+    buildFormattedUserMessage(rawUserText, { ocrText = '' } = {}) {
         const sections = [];
 
         // Active app: always include header (even if empty)
@@ -120,12 +168,32 @@ class Chat {
                 ctxLines.push(`"${t}"`);
             }
         }
+        // Merge OCR text as additional context (split by lines)
+        if (ocrText) {
+            const seenCtx = new Set(ctxLines.map(s => s.slice(1, -1))); // remove quotes for compare
+            const lines = ocrText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+            for (const l of lines) {
+                if (!seenCtx.has(l)) {
+                    ctxLines.push(`"${l}"`);
+                    seenCtx.add(l);
+                }
+            }
+        }
         sections.push(`Context information:${ctxLines.length ? '\n' + ctxLines.join('\n') : ''}`);
 
         // Append the user's actual question/request
         sections.push(rawUserText);
 
         return sections.join('\n\n');
+    }
+
+    async updateAutoContextBtn() {
+        try {
+            const state = await window.electronAPI?.ocr?.getState();
+            if (!this.autoContextBtn) return;
+            if (state?.enabled) this.autoContextBtn.classList.add('active');
+            else this.autoContextBtn.classList.remove('active');
+        } catch (_) {}
     }
 
     async getInkeepResponse(userMessage) {
@@ -145,14 +213,16 @@ class Chat {
             // Show thinking indicator
             this.showThinkingIndicator(botMessageElement);
 
-            // Static system prompt; userMessage carries Active app / Memory / Context sections when present
-            const systemMessage = (
-                'You are Friend, a concise macOS assistant. ' +
-                'Use any sections the user includes ("Active app:", "Memory items:", "Context information:") to ground your answer. ' +
-                'If an external action is needed (calendar/notes), briefly confirm intent then return an Action block; otherwise answer directly.'
-            );
+            // Build the full message history including the new user message
+            const messageHistory = this.buildMessageHistory();
+            
+            // Add the current user message to the history
+            messageHistory.push({
+                role: "user",
+                content: userMessage
+            });
 
-            // Call Inkeep API
+            // Call Inkeep API with conversation history and conversation ID
             const response = await fetch(`${this.inkeepConfig.baseUrl}/api/chat`, {
                 method: "POST",
                 headers: {
@@ -162,16 +232,8 @@ class Chat {
                     "x-inkeep-graph-id": this.inkeepConfig.graph
                 },
                 body: JSON.stringify({
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": systemMessage
-                        },
-                        {
-                            "role": "user",
-                            "content": userMessage
-                        }
-                    ]
+                    "messages": messageHistory,
+                    "conversationId": this.conversationId
                 })
             });
 
@@ -300,6 +362,14 @@ class Chat {
         if (index !== -1) {
             this.messages[index] = message;
             this.saveMessages();
+            
+            // Add action buttons for completed bot messages
+            if (message.type === 'bot' && !message.isStreaming && message.text && message.text.trim()) {
+                const messageElement = document.querySelector(`[data-id="${message.id}"]`);
+                if (messageElement && !messageElement.querySelector('.message-actions')) {
+                    this.addActionButtons(messageElement, message.text);
+                }
+            }
         }
     }
 
@@ -312,6 +382,13 @@ class Chat {
     renderMessage(message) {
         const messageElement = Message.create(message);
         this.messagesContainer.appendChild(messageElement);
+        
+        // Add action buttons for bot messages that don't have them yet
+        if (message.type === 'bot' && !message.isStreaming && message.text && message.text.trim()) {
+            if (!messageElement.querySelector('.message-actions')) {
+                this.addActionButtons(messageElement, message.text);
+            }
+        }
     }
 
     updateSendButton() {
@@ -375,6 +452,69 @@ class Chat {
         } catch (error) {
             console.error('Error saving messages:', error);
         }
+    }
+
+    loadConversationId() {
+        try {
+            let conversationId = localStorage.getItem('conversation-id');
+            if (!conversationId) {
+                // Generate a new conversation ID if none exists
+                conversationId = 'conv_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+                localStorage.setItem('conversation-id', conversationId);
+            }
+            return conversationId;
+        } catch (error) {
+            console.error('Error loading conversation ID:', error);
+            // Fallback to generating a new ID
+            return 'conv_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+        }
+    }
+
+    saveConversationId() {
+        try {
+            localStorage.setItem('conversation-id', this.conversationId);
+        } catch (error) {
+            console.error('Error saving conversation ID:', error);
+        }
+    }
+
+    // Convert stored messages to Inkeep API format
+    buildMessageHistory() {
+        const apiMessages = [];
+        
+        // Add system message first
+        const systemMessage = (
+            'You are Friend, a concise macOS assistant. ' +
+            'Use any sections the user includes ("Active app:", "Memory items:", "Context information:") to ground your answer. ' +
+            'This is the OCR of given app - ordering of text might be off - so answer based on your best guess for the question. ' +
+            'Do not ask any clarifications back. Also answer only very minimal. ' +
+            'If an external action is needed (calendar/notes/gmail/terminal), briefly confirm intent then return an Action block; otherwise answer directly. ' + 
+            'Do not say I ran this, I ran that, here is your response, etc. just answer the question and nothing else.'
+        );
+        
+        apiMessages.push({
+            role: "system",
+            content: systemMessage
+        });
+        
+        // Add conversation history (excluding streaming messages)
+        for (const message of this.messages) {
+            if (message.isStreaming) continue; // Skip messages that are still streaming
+            
+            if (message.type === 'user') {
+                apiMessages.push({
+                    role: "user",
+                    content: message.text
+                });
+            } else if (message.type === 'bot' && message.text && message.text.trim()) {
+                apiMessages.push({
+                    role: "assistant",
+                    content: message.text
+                });
+            }
+        }
+        
+        return apiMessages;
     }
 
     updateMessageWithFormatting(element, text) {
@@ -499,15 +639,469 @@ class Chat {
         }
     }
 
+    addActionButtons(messageElement, messageText) {
+        // Create action buttons for bot messages
+        const actionsDiv = document.createElement('div');
+        actionsDiv.className = 'message-actions';
+        
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'action-btn copy-btn';
+        copyBtn.textContent = 'Copy';
+        copyBtn.onclick = async () => {
+            try {
+                await navigator.clipboard.writeText(messageText);
+                console.log('📋 Message copied to clipboard');
+                // Visual feedback
+                copyBtn.textContent = 'Copied!';
+                setTimeout(() => copyBtn.textContent = 'Copy', 2000);
+            } catch (e) {
+                console.error('Failed to copy message:', e);
+            }
+        };
+        
+        const insertBtn = document.createElement('button');
+        insertBtn.className = 'action-btn insert-btn';
+        insertBtn.textContent = 'Insert';
+        insertBtn.onclick = async () => {
+            try {
+                console.log(`🎯 Insert clicked - External target: ${this.insertTargetApp || 'none'}`);
+                console.log(`🎯 Internal target: ${this.lastActiveApp || 'none'}`);
+                console.log(`🎯 Last text element: ${this.lastActiveTextElement ? 'yes' : 'no'}`);
+                
+                const success = await this.insertText(messageText);
+                if (success) {
+                    console.log('📝 Message inserted successfully');
+                    // Visual feedback
+                    insertBtn.textContent = 'Inserted!';
+                    setTimeout(() => insertBtn.textContent = 'Insert', 2000);
+                } else {
+                    console.log('❌ Failed to insert, copying to clipboard instead');
+                    await navigator.clipboard.writeText(messageText);
+                    insertBtn.textContent = 'Copied!';
+                    setTimeout(() => insertBtn.textContent = 'Insert', 2000);
+                }
+            } catch (e) {
+                console.error('Failed to insert message:', e);
+                // Fallback to clipboard
+                try {
+                    await navigator.clipboard.writeText(messageText);
+                    insertBtn.textContent = 'Copied!';
+                    setTimeout(() => insertBtn.textContent = 'Insert', 2000);
+                } catch (clipErr) {
+                    console.error('Failed to copy to clipboard:', clipErr);
+                }
+            }
+        };
+        
+        actionsDiv.appendChild(copyBtn);
+        actionsDiv.appendChild(insertBtn);
+        messageElement.appendChild(actionsDiv);
+    }
+
     clearChat() {
         this.messages = [];
         this.saveMessages();
         this.messagesContainer.innerHTML = '';
         this.messagesContainer.style.display = 'none';
         
+        // Generate a new conversation ID for the next chat
+        this.conversationId = 'conv_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+        this.saveConversationId();
+        
         // Reset window to larger default size
         if (window.electronAPI && window.electronAPI.resizeWindow) {
             window.electronAPI.resizeWindow(800, 160);
+        }
+    }
+
+    // === App Autocomplete Methods ===
+
+    setupAutocomplete() {
+        // Create autocomplete dropdown
+        this.autocompleteDropdown = document.createElement('div');
+        this.autocompleteDropdown.className = 'app-autocomplete-dropdown';
+        this.autocompleteDropdown.style.display = 'none';
+        document.body.appendChild(this.autocompleteDropdown);
+
+        // Hide autocomplete when clicking elsewhere
+        document.addEventListener('click', (e) => {
+            if (!this.inputWrapper.contains(e.target) && !this.autocompleteDropdown.contains(e.target)) {
+                this.hideAutocomplete();
+            }
+        });
+    }
+
+    async loadAvailableApps() {
+        try {
+            if (window.electronAPI?.apps?.getRunning) {
+                const newApps = await window.electronAPI.apps.getRunning();
+                // Only log if the app list actually changed
+                if (JSON.stringify(newApps) !== JSON.stringify(this.availableApps)) {
+                    console.log('📱 Updated available apps:', newApps);
+                }
+                this.availableApps = newApps;
+            }
+        } catch (e) {
+            console.error('Failed to load apps:', e);
+            this.availableApps = [];
+        }
+    }
+
+    handleAutocompleteInput(e) {
+        const text = this.messageInput.value;
+        const cursorPos = this.messageInput.selectionStart;
+        
+        // Look for @ symbol before cursor
+        const beforeCursor = text.substring(0, cursorPos);
+        const atMatch = beforeCursor.match(/@(\w*)$/);
+        
+        if (atMatch) {
+            const searchTerm = atMatch[1];
+            this.autocompleteStartPos = cursorPos - searchTerm.length;
+            this.showAutocomplete(searchTerm);
+        } else {
+            this.hideAutocomplete();
+        }
+    }
+
+    async showAutocomplete(searchTerm) {
+        // Always refresh app list when opening autocomplete to get current running apps
+        await this.loadAvailableApps();
+
+        // Filter apps based on search term
+        this.filteredApps = this.availableApps.filter(app => 
+            app.tag.toLowerCase().includes(searchTerm.toLowerCase()) ||
+            app.name.toLowerCase().includes(searchTerm.toLowerCase())
+        );
+
+        if (this.filteredApps.length === 0) {
+            this.hideAutocomplete();
+            return;
+        }
+
+        this.selectedAppIndex = 0;
+        this.renderAutocomplete();
+        this.positionAutocomplete();
+        this.autocompleteVisible = true;
+    }
+
+    hideAutocomplete() {
+        this.autocompleteDropdown.style.display = 'none';
+        this.autocompleteVisible = false;
+    }
+
+    renderAutocomplete() {
+        this.autocompleteDropdown.innerHTML = this.filteredApps.map((app, index) => `
+            <div class="app-autocomplete-item ${index === this.selectedAppIndex ? 'selected' : ''}" 
+                 data-index="${index}">
+                <span class="app-tag">@${app.tag}</span>
+                <span class="app-name">${app.name}</span>
+            </div>
+        `).join('');
+
+        // Add click handlers
+        this.autocompleteDropdown.querySelectorAll('.app-autocomplete-item').forEach((item, index) => {
+            item.addEventListener('click', () => {
+                this.selectedAppIndex = index;
+                this.insertSelectedApp();
+            });
+        });
+
+        this.autocompleteDropdown.style.display = 'block';
+    }
+
+    positionAutocomplete() {
+        const inputRect = this.messageInput.getBoundingClientRect();
+        const dropdownHeight = Math.min(this.filteredApps.length * 40, 200); // Max 200px height
+        
+        this.autocompleteDropdown.style.left = inputRect.left + 'px';
+        this.autocompleteDropdown.style.top = (inputRect.top - dropdownHeight - 5) + 'px';
+        this.autocompleteDropdown.style.width = Math.max(250, inputRect.width) + 'px';
+        this.autocompleteDropdown.style.maxHeight = '200px';
+    }
+
+    selectNextApp() {
+        this.selectedAppIndex = (this.selectedAppIndex + 1) % this.filteredApps.length;
+        this.renderAutocomplete();
+    }
+
+    selectPrevApp() {
+        this.selectedAppIndex = this.selectedAppIndex === 0 ? 
+            this.filteredApps.length - 1 : this.selectedAppIndex - 1;
+        this.renderAutocomplete();
+    }
+
+    insertSelectedApp() {
+        if (this.filteredApps.length === 0) return;
+
+        const selectedApp = this.filteredApps[this.selectedAppIndex];
+        const text = this.messageInput.value;
+        const cursorPos = this.messageInput.selectionStart;
+        
+        // Find the @ symbol position
+        const beforeCursor = text.substring(0, cursorPos);
+        const atPos = beforeCursor.lastIndexOf('@');
+        
+        if (atPos !== -1) {
+            const newText = text.substring(0, atPos) + `@${selectedApp.tag} ` + text.substring(cursorPos);
+            this.messageInput.value = newText;
+            
+            // Position cursor after the inserted tag
+            const newCursorPos = atPos + selectedApp.tag.length + 2; // +2 for @ and space
+            this.messageInput.setSelectionRange(newCursorPos, newCursorPos);
+            
+            this.hideAutocomplete();
+            this.updateSendButton();
+        }
+    }
+
+    // Update sendMessage to handle app tags
+    async sendMessage() {
+        const text = this.messageInput.value.trim();
+        if (!text) return;
+
+        // Parse app tags from the message
+        const appTags = this.parseAppTags(text);
+
+        const message = {
+            id: Date.now(),
+            text,
+            type: 'user',
+            timestamp: new Date()
+        };
+
+        this.addMessage(message);
+        this.messageInput.value = '';
+        this.updateSendButton();
+
+        // Refresh app list if we have app tags to ensure we have current running apps
+        if (appTags.length > 0) {
+            await this.loadAvailableApps();
+        }
+
+        // Collect OCR text from tagged apps
+        let appOcrText = '';
+        console.log('🔍 Processing app tags:', appTags);
+        
+        for (const tag of appTags) {
+            const app = this.availableApps.find(a => a.tag === tag);
+            console.log(`🔍 Looking for tag "${tag}"`);
+            console.log(`🔍 Found app:`, app);
+            
+            if (app) {
+                try {
+                    console.log(`📸 Attempting to capture OCR from "${app.name}" (tag: ${tag})...`);
+                    const res = await window.electronAPI?.ocr?.extractApp(app.name);
+                    console.log(`📸 OCR result for ${app.name}:`, res);
+                    
+                    if (res?.text) {
+                        appOcrText += `\n--- OCR from @${tag} (${app.name}) ---\n${res.text}\n`;
+                        console.log(`✅ Successfully captured OCR from ${app.name}`);
+                    } else {
+                        console.log(`⚠️ No OCR text returned for ${app.name}:`, res);
+                    }
+                } catch (e) {
+                    console.error(`❌ Failed to capture OCR from ${app.name}:`, e);
+                }
+            } else {
+                console.log(`❌ No app found for tag "${tag}"`);
+                console.log(`❌ Available tags: [${this.availableApps.map(a => a.tag).join(', ')}]`);
+            }
+        }
+
+        // Optional regular OCR auto-context
+        let ocrText = '';
+        try {
+            const ocrState = await window.electronAPI?.ocr?.getState();
+            if (ocrState?.enabled) {
+                const res = await window.electronAPI?.ocr?.extract();
+                if (res?.text) ocrText = String(res.text);
+            }
+        } catch (_) {}
+
+        // Combine OCR texts
+        const combinedOcrText = (ocrText + appOcrText).trim();
+
+        // Get AI response from Inkeep API
+        const formatted = this.buildFormattedUserMessage(text, { ocrText: combinedOcrText });
+        this.getInkeepResponse(formatted);
+    }
+
+    parseAppTags(text) {
+        const appTagRegex = /@(\w+)/g;
+        const tags = [];
+        let match;
+        while ((match = appTagRegex.exec(text)) !== null) {
+            tags.push(match[1]);
+        }
+        return [...new Set(tags)]; // Remove duplicates
+    }
+
+    // === Text Field Tracking for Insert Feature ===
+
+    setupTextFieldTracking() {
+        // Track clicks on Friend's own text inputs for internal insertion
+        document.addEventListener('focusin', (e) => {
+            if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) {
+                this.lastActiveTextElement = e.target;
+                this.lastActiveApp = 'Friend';
+                console.log('📝 Tracked internal text field:', e.target);
+            }
+        });
+
+        // Track when user switches away from Friend (indicates external app usage)
+        window.addEventListener('blur', () => {
+            // Small delay to let the system settle, then check what app is now active
+            setTimeout(async () => {
+                try {
+                    const activeApp = await this.getActiveAppName();
+                    if (activeApp && activeApp !== 'Friend' && activeApp !== 'Electron') {
+                        this.insertTargetApp = activeApp; // Set insertion target
+                        console.log('📝 User switched to external app:', activeApp);
+                        console.log('📝 Set as insertion target for Insert button');
+                    }
+                } catch (e) {
+                    console.error('Error tracking external app:', e);
+                }
+            }, 100);
+        });
+
+        // Also track via active app monitoring system
+        if (window.electronAPI?.onActiveApp) {
+            window.electronAPI.onActiveApp((appName) => {
+                if (appName && appName !== 'Friend' && appName !== 'Electron') {
+                    // Only update insertion target if we're not currently using Friend
+                    const friendWindow = document.hasFocus();
+                    if (!friendWindow) {
+                        this.insertTargetApp = appName;
+                        console.log('📝 Active app changed (external):', appName);
+                        console.log('📝 Updated insertion target');
+                    }
+                }
+            });
+        }
+    }
+
+    async getActiveAppName() {
+        // Get current active app name from the status bar
+        try {
+            const activeAppLabel = document.getElementById('active-app-label');
+            if (activeAppLabel && activeAppLabel.textContent) {
+                const appName = activeAppLabel.textContent.replace(/^Active:\s*/, '').trim();
+                return appName || null;
+            }
+            return null;
+        } catch (e) {
+            console.error('Error getting active app name:', e);
+            return null;
+        }
+    }
+
+    async getCurrentActiveApp() {
+        // Helper to get current active app
+        return new Promise((resolve) => {
+            if (window.electronAPI?.onActiveApp) {
+                // Listen for one active app update
+                const handler = (appName) => {
+                    window.electronAPI.removeActiveAppListener();
+                    resolve(appName);
+                };
+                window.electronAPI.onActiveApp(handler);
+            } else {
+                resolve(null);
+            }
+        });
+    }
+
+    // Copy text to clipboard
+    async copyToClipboard(text) {
+        try {
+            await navigator.clipboard.writeText(text);
+            console.log('📋 Copied to clipboard');
+            return true;
+        } catch (e) {
+            console.error('Failed to copy to clipboard:', e);
+            return false;
+        }
+    }
+
+    // Insert text into the last active text field
+    async insertText(text) {
+        try {
+            console.log(`🎯 Insert target: ${this.insertTargetApp || 'none'}`);
+            console.log(`🎯 Last Friend text field: ${this.lastActiveTextElement ? 'yes' : 'no'}`);
+            
+            // Priority 1: External app if we have a target
+            if (this.insertTargetApp && this.insertTargetApp !== 'Friend') {
+                console.log(`📝 Inserting into external app: ${this.insertTargetApp}`);
+                return await this.insertTextIntoExternalApp(text, this.insertTargetApp);
+            }
+            // Priority 2: Friend's own text field if focused
+            else if (this.lastActiveTextElement && this.lastActiveApp === 'Friend') {
+                console.log('📝 Inserting into Friend text field');
+                const element = this.lastActiveTextElement;
+                const start = element.selectionStart || 0;
+                const end = element.selectionEnd || 0;
+                const currentValue = element.value || '';
+                
+                const newValue = currentValue.slice(0, start) + text + currentValue.slice(end);
+                element.value = newValue;
+                
+                // Set cursor position after inserted text
+                const newCursorPos = start + text.length;
+                element.setSelectionRange(newCursorPos, newCursorPos);
+                element.focus();
+                
+                console.log('✅ Inserted text into Friend text field');
+                return true;
+            } else {
+                console.log('❌ No insertion target available');
+                return false;
+            }
+        } catch (e) {
+            console.error('Error inserting text:', e);
+            return false;
+        }
+    }
+
+    async insertTextIntoExternalApp(text, targetApp) {
+        try {
+            console.log(`📝 Attempting to insert into external app: "${targetApp}"`);
+            
+            // First copy to clipboard
+            await this.copyToClipboard(text);
+            
+            // Then use AppleScript to focus app and paste
+            if (window.electronAPI?.runAppleScript && targetApp) {
+                const script = `
+                tell application "${targetApp}"
+                    activate
+                end tell
+                
+                delay 0.3
+                
+                tell application "System Events"
+                    keystroke "v" using command down
+                end tell
+                `;
+                
+                const result = await window.electronAPI.runAppleScript(script);
+                if (result.success) {
+                    console.log(`✅ Successfully inserted text into ${targetApp}`);
+                    return true;
+                } else {
+                    console.error(`❌ AppleScript failed:`, result.error);
+                    console.log('📋 Text is copied to clipboard, you can paste manually');
+                    return true; // Still return true since text is in clipboard
+                }
+            } else {
+                // Fallback: just copy to clipboard
+                console.log('📋 Copied to clipboard (no AppleScript support or no target app)');
+                return true;
+            }
+        } catch (e) {
+            console.error('Error inserting into external app:', e);
+            return false;
         }
     }
 }

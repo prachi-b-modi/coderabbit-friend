@@ -45,6 +45,7 @@
   },
   "dependencies": {
     "node-gyp": "^11.4.2",
+    "openai": "^4.20.1",
     "python-shell": "^5.0.0"
   }
 }

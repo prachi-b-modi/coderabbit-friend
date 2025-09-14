@@ -15,6 +15,18 @@ class ContextManager {
                 this.addContextItem(data);
             });
         }
+
+        // Close dropdown when clicking outside
+        document.addEventListener('click', (e) => {
+            const dropdown = document.getElementById('context-dropdown');
+            const indicator = document.querySelector('.context-indicator');
+            
+            if (dropdown && dropdown.classList.contains('visible')) {
+                if (!indicator?.contains(e.target) && !dropdown.contains(e.target)) {
+                    dropdown.classList.remove('visible');
+                }
+            }
+        });
     }
 
     setContextContainer(container) {
@@ -80,15 +92,25 @@ class ContextManager {
         }
 
         this.contextContainer.style.display = 'block';
+        this.contextContainer.style.position = 'relative';
+        
+        // Render minimal context indicator pill
         this.contextContainer.innerHTML = `
-            <div class="context-header">
-                <span class="context-title">Context (${this.contextItems.length})</span>
-                <button class="context-clear-all" onclick="contextManager.clearAllContext()">
-                    Clear All
-                </button>
+            <div class="context-indicator" onclick="contextManager.toggleDropdown()">
+                <div class="context-indicator-dot"></div>
+                <span class="context-indicator-text">Context</span>
+                <span class="context-indicator-count">${this.contextItems.length}</span>
             </div>
-            <div class="context-items">
-                ${this.contextItems.map(item => this.renderContextItem(item)).join('')}
+            <div class="context-dropdown" id="context-dropdown">
+                <div class="context-dropdown-header">
+                    <span class="context-dropdown-title">Context (${this.contextItems.length})</span>
+                    <button class="context-clear-all" onclick="contextManager.clearAllContext()">
+                        Clear All
+                    </button>
+                </div>
+                <div class="context-items">
+                    ${this.contextItems.map(item => this.renderContextItem(item)).join('')}
+                </div>
             </div>
         `;
     }
@@ -128,6 +150,13 @@ class ContextManager {
         if (hours < 24) return `${hours} hours ago`;
         
         return 'yesterday';
+    }
+
+    toggleDropdown() {
+        const dropdown = document.getElementById('context-dropdown');
+        if (dropdown) {
+            dropdown.classList.toggle('visible');
+        }
     }
 
     escapeHtml(text) {

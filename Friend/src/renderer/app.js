@@ -23,9 +23,10 @@ class App {
             // Initialize chat component only
             this.chat = new Chat();
 
-            // Set global contextManager reference
+            // Set global references
             contextManager = this.chat.contextManager;
             memoryManager = this.chat.memoryManager;
+            window.chat = this.chat; // Expose chat for message actions
 
             // Add global keyboard shortcuts
             this.setupGlobalShortcuts();
